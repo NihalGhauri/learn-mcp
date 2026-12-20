@@ -18,3 +18,10 @@
 | 5. SQL basics | Yes | — |
 | 6. Keeping secrets safe | Yes | — |
 | 7. Working with Claude in a Claude project | Yes | — |
+
+## Reflection
+
+- What I learned:
+- What was hard, and how I got past it:
+- What I will learn next on my own:
+
