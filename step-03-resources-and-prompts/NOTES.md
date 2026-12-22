@@ -29,3 +29,13 @@ The three primitives differ in who chooses them and whether they can change anyt
 **What should move, and what should not.** The only clear move is `summarize_notes` from a prompt to a skill over MCP in step 10, because reusable procedures work better when the model can load them on demand and prompts are inconsistently surfaced across clients. Nothing else should change primitive: writes stay tools, and notes stay resources with tools as the model-controlled and cross-client route. Do not delete `get_note` just to avoid overlap with `note://{id}`; the overlap is deliberate while client support for resources is uneven.
 
 **One non-primitive improvement to watch.** `resources/list` currently reads every note from KV to build its previews, and returns them all in one list. That is fine for a small notes store, but with many notes it makes the list slow and can hit Workers KV limits. If the store grows, paginate or limit the resource list and rely more on the `note://{id}` template, while keeping `list_notes` as the model's search and filtering route. That changes how resources are listed, not which primitive they are.
+
+## Practice
+
+Practice: 1 D, 2 A, 3 B, 4 C, 5 D, 6 A, 7 B, 8 C, 9 D, 10 B, 11 C, 12 B, 13 A, 14 D, 15 A
+
+## Reflection
+
+- What I learned: the model chooses tools, the app or user attaches resources, and the user picks prompts.
+- What was hard, and how I got past it: telling a resource from a read-only tool; asking who should decide when the data is used helped.
+- What I will learn next on my own: how to serve reusable procedures as skills over MCP.
