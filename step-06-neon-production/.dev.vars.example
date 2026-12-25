@@ -1,0 +1,10 @@
+# Better Auth environment variables (example - do not commit real values)
+BETTER_AUTH_URL=http://localhost:8787
+BETTER_AUTH_SECRET=your-random-secret-here
+
+# Neon Postgres connection strings (example - do not commit real values)
+# Owner role (migrations, seed scripts, role checks) — use your `step-06-dev` branch locally:
+DATABASE_URL=postgresql://USER:PASSWORD@HOST/DATABASE?sslmode=require
+
+# Hyperdrive local development connection string (connector role `stockroom_app` on `step-06-dev`):
+CLOUDFLARE_HYPERDRIVE_LOCAL_CONNECTION_STRING_HYPERDRIVE=postgresql://stockroom_app:PASSWORD@DEV_HOST/neondb?sslmode=require
