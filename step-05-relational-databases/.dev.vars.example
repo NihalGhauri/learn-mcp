@@ -1,0 +1,8 @@
+# Better Auth environment variables (example - do not commit real values)
+BETTER_AUTH_URL=http://localhost:8787
+BETTER_AUTH_SECRET=your-random-secret-here
+
+# Neon Postgres connection string (example - do not commit real values)
+# Local runs: paste your Neon `dev` branch connection string into `.dev.vars`.
+# Deployed Worker: run `cf workers secrets update DATABASE_URL` in your terminal.
+DATABASE_URL=postgresql://USER:PASSWORD@HOST/DATABASE?sslmode=require
