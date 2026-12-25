@@ -94,8 +94,12 @@ erDiagram
     PRODUCTS ||--o{ ORDER_ITEMS : "sold as (ON DELETE RESTRICT)"
 ```
 
+## Practice questions
+
+Practice: 1 C, 2 A, 3 D, 4 B, 5 A, 6 C, 7 B, 8 D, 9 A, 10 C, 11 D, 12 C, 13 B, 14 B, 15 A
+
 ## Reflection
 
-- **What I learned:** *(write in your own words)*
-- **What was hard and how I got past it:** *(write in your own words)*
-- **What I will learn next on my own:** *(write in your own words)*
+- **What I learned:** I learned how to take a messy sales spreadsheet through 1NF, 2NF and 3NF, so each fact is stored in one place, and why `unit_price` is still copied onto each order line.
+- **What was hard and how I got past it:** The hardest part was telling 2NF apart from 3NF. I got past it by checking what each column really depends on: part of the composite key, or another non-key column.
+- **What I will learn next on my own:** I want to learn how indexes and `EXPLAIN` work in Postgres, so I can see why a query is fast or slow.
