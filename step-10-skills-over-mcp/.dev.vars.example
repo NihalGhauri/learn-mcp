@@ -1,0 +1,25 @@
+# Better Auth environment variables (example - do not commit real values)
+BETTER_AUTH_URL=http://localhost:8787
+BETTER_AUTH_SECRET=your-random-secret-here
+
+# Neon Postgres connection strings (example - do not commit real values)
+# Owner role (migrations, seed scripts, role checks):
+DATABASE_URL=postgresql://USER:PASSWORD@HOST/neondb?sslmode=require
+# Dedicated enterprise Neon database (owner role, for `npm run migrate:tenants`):
+ENTERPRISE_DATABASE_URL=postgresql://USER:PASSWORD@HOST/stockroom_enterprise?sslmode=require
+
+# Hyperdrive local development connection strings (connector role `stockroom_app`):
+CLOUDFLARE_HYPERDRIVE_LOCAL_CONNECTION_STRING_HYPERDRIVE=postgresql://stockroom_app:PASSWORD@DEV_HOST/neondb?sslmode=require
+CLOUDFLARE_HYPERDRIVE_LOCAL_CONNECTION_STRING_HYPERDRIVE_ENTERPRISE=postgresql://stockroom_app:PASSWORD@DEV_HOST/stockroom_enterprise?sslmode=require
+
+# Workers AI for local `npm run embed` ONLY (do NOT name this CLOUDFLARE_API_TOKEN,
+# because `cf` reads CLOUDFLARE_API_TOKEN for deploys too):
+WORKERS_AI_API_TOKEN=your-workers-ai-api-token-here
+CLOUDFLARE_ACCOUNT_ID=your-cloudflare-account-id-here
+
+# Optional: set to "test" for offline deterministic embeddings in unit tests / CI
+# EMBEDDINGS_MODE=test
+
+# Optional: org_ids that `npm run embed` loads the sample policies into
+POLICY_ORG_A=org-company-a
+POLICY_ORG_B=org-company-b

@@ -1,0 +1,70 @@
+{
+	"description": "Three exact product-code questions used to decide whether hybrid search (words + vectors) helps over vector-only search.",
+	"products": [
+		{
+			"sku": "SKU-101",
+			"name": "Barcode Scanner Handheld",
+			"description": "Handheld wired barcode scanner for fast checkout counters and receiving desks in retail stores."
+		},
+		{
+			"sku": "SKU-102",
+			"name": "Wireless QR Scanner",
+			"description": "Cordless wireless QR and 2D barcode scanner for roaming warehouse staff and mobile point-of-sale carts."
+		},
+		{
+			"sku": "SKU-201",
+			"name": "Digital Counter Scale 30kg",
+			"description": "Digital counter weighing scale rated up to 30 kilograms for produce, parcels, and bulk retail goods."
+		},
+		{
+			"sku": "SKU-204",
+			"name": "Thermal Receipt Printer 80mm",
+			"description": "High-speed 80mm thermal receipt printer for checkout lanes and order-packing stations without ink cartridges."
+		},
+		{
+			"sku": "SKU-301",
+			"name": "Thermal Label Roll (10-pack)",
+			"description": "Pack of ten adhesive thermal label rolls for printing shipping tags, shelf stickers, and product barcodes."
+		},
+		{
+			"sku": "SKU-302",
+			"name": "Receipt Paper Roll 80mm (20-pack)",
+			"description": "Pack of twenty 80mm thermal paper rolls sized to fit standard retail checkout receipt printers."
+		},
+		{
+			"sku": "SKU-303",
+			"name": "Shipping Tape Carton (36-pack)",
+			"description": "Bulk carton of thirty-six clear packing tape rolls for sealing outbound wholesale boxes and parcels."
+		},
+		{
+			"sku": "SKU-401",
+			"name": "Warehouse Rack Heavy Duty",
+			"description": "Heavy-duty steel warehouse shelving rack built to organize cartons, reserve stock, and bulky backroom supplies."
+		},
+		{
+			"sku": "SKU-402",
+			"name": "Stackable Crate 40L",
+			"description": "Durable 40-liter stackable plastic tote crate for sorting small items, picking orders, and moving store stock."
+		},
+		{
+			"sku": "SKU-403",
+			"name": "Euro Pallet Plastic",
+			"description": "Reusable plastic Euro pallet engineered to support stacked freight loads for forklifts and pallet jacks."
+		},
+		{
+			"sku": "SKU-501",
+			"name": "POS Cloud Plan (Annual)",
+			"description": "Annual subscription to the cloud point-of-sale software plan covering billing, receipts, and store checkout."
+		},
+		{
+			"sku": "SKU-502",
+			"name": "Inventory Alerts Add-on (Annual)",
+			"description": "Annual software add-on that sends automated low-stock alerts and reorder reminders across retail locations."
+		}
+	],
+	"questions": [
+		{ "id": "sku-204", "question": "SKU-204", "expectedSku": "SKU-204" },
+		{ "id": "sku-401", "question": "Do you sell SKU-401?", "expectedSku": "SKU-401" },
+		{ "id": "sku-502", "question": "Price and details for SKU-502", "expectedSku": "SKU-502" }
+	]
+}

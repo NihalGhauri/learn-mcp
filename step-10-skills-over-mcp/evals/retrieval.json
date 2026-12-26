@@ -1,0 +1,81 @@
+{
+	"description": "Fixed retrieval evaluation set for Step 08 (6 questions per company: 5 answerable + 1 off-topic).",
+	"baseline": {
+		"minFoundInTopThree": 10,
+		"minCorrectAbstentions": 2
+	},
+	"questions": [
+		{
+			"id": "a-discount-limit",
+			"company": "company-a",
+			"question": "What maximum discount percent can I give a standard approved buyer without escalating?",
+			"expected": { "documentId": "discounts.md", "line": 3 }
+		},
+		{
+			"id": "a-stack-promo",
+			"company": "company-a",
+			"question": "Can we stack a promo coupon code on top of a bulk volume discount?",
+			"expected": { "documentId": "discounts.md", "line": 6 }
+		},
+		{
+			"id": "a-return-unopened",
+			"company": "company-a",
+			"question": "How many days does a customer have to return unopened sealed items for a full refund?",
+			"expected": { "documentId": "returns.md", "line": 3 }
+		},
+		{
+			"id": "a-defective-scanner",
+			"company": "company-a",
+			"question": "What happens if a defective barcode scanner or printer stops working after delivery?",
+			"expected": { "documentId": "returns.md", "line": 5 }
+		},
+		{
+			"id": "a-credit-net-terms",
+			"company": "company-a",
+			"question": "What payment terms and Net window do approved wholesale accounts get?",
+			"expected": { "documentId": "credit-terms.md", "line": 3 }
+		},
+		{
+			"id": "a-off-topic-travel",
+			"company": "company-a",
+			"question": "What is the company policy on employee international flight reimbursement?",
+			"expected": "abstain"
+		},
+		{
+			"id": "b-discount-limit",
+			"company": "company-b",
+			"question": "What maximum discount percent can I give a standard approved buyer without escalating?",
+			"expected": { "documentId": "discounts.md", "line": 3 }
+		},
+		{
+			"id": "b-bulk-units",
+			"company": "company-b",
+			"question": "How many units do we need for a bulk volume discount order?",
+			"expected": { "documentId": "discounts.md", "line": 4 }
+		},
+		{
+			"id": "b-opened-consumables",
+			"company": "company-b",
+			"question": "Can a buyer return opened consumables like label rolls or receipt paper packs?",
+			"expected": { "documentId": "returns.md", "line": 4 }
+		},
+		{
+			"id": "b-damaged-delivery",
+			"company": "company-b",
+			"question": "When must damaged deliveries be reported with photos?",
+			"expected": { "documentId": "returns.md", "line": 7 }
+		},
+		{
+			"id": "b-overdue-cod",
+			"company": "company-b",
+			"question": "What happens when an account has an overdue invoice past seven days?",
+			"expected": { "documentId": "credit-terms.md", "line": 6 }
+		},
+		{
+			"id": "b-off-topic-france",
+			"company": "company-b",
+			"question": "What is the capital city of France and its weather today?",
+			"expected": "abstain"
+		}
+	]
+}
