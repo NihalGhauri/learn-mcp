@@ -1,0 +1,1101 @@
+// Remote MCP server with Better Auth (OAuth 2.1 + CIMD + DCR), D1 (auth only),
+// and Neon Postgres via Hyperdrive + forced RLS.
+// Step 07: Multi-Tenant MCP Servers and Databases.
+
+import { createMcpProtectedRequestHandler, requireMcpAuth } from "@better-auth/mcp";
+import { McpServer } from "@modelcontextprotocol/server";
+import type { AuthInfo, CallToolResult } from "@modelcontextprotocol/server";
+import { createMcpHandler } from "agents/mcp/server";
+import { env } from "cloudflare:workers";
+import { z } from "zod";
+import { createAuth, resolveBaseUrl } from "./auth.ts";
+import {
+	acceptInvitationForSession,
+	CompanySettingsSchema,
+	CompanyToolError,
+	GetCompanySettingsInput,
+	getCompanySettings,
+	InviteMemberInput,
+	inviteMember,
+	ListMyCompaniesInput,
+	listMyCompanies,
+	RemoveMemberInput,
+	removeMember,
+	UpdateCompanySettingsInput,
+	updateCompanySettings,
+} from "./company-tools.ts";
+import { renderAcceptInvitationPage, renderConsentPage, renderSignInPage } from "./pages.ts";
+import {
+	AnswerBusinessQuestionInput,
+	BUSINESS_QUESTIONS,
+	CompareDesignsInput,
+	createOrder,
+	CreateOrderInput,
+	CreateOrderStatusEnum,
+	DescribeSchemaInput,
+	describeSalesSchema,
+	GetSalesSummaryInput,
+	getSalesSummary,
+	InvalidCursorError,
+	ListOrdersInput,
+	listOrders,
+	OrderStatusEnum,
+	OrderValidationError,
+	runBusinessQuestion,
+	SummaryGroupByEnum,
+} from "./sales-queries.ts";
+import {
+	getTenantContextFromAuthInfo,
+	requireAdminRole,
+	resolveTenantContext,
+	type TenantContext,
+} from "./tenant.ts";
+import { checkTenantDatabase, TenantDatabaseConfigError, withTenantDb } from "./tenant-router.ts";
+
+// ---- Constants ----
+
+const SERVER_NAME = "learn-mcp-step-07";
+const SERVER_VERSION = "0.1.0";
+
+const READ_ONLY_ANNOTATIONS = {
+	readOnlyHint: true,
+	destructiveHint: false,
+	idempotentHint: true,
+	openWorldHint: false,
+};
+
+const CREATE_ORDER_ANNOTATIONS = {
+	readOnlyHint: false,
+	destructiveHint: false,
+	idempotentHint: false,
+	openWorldHint: false,
+};
+
+const UPDATE_SETTINGS_ANNOTATIONS = {
+	readOnlyHint: false,
+	destructiveHint: false,
+	idempotentHint: true,
+	openWorldHint: false,
+};
+
+const DESTRUCTIVE_MEMBER_ANNOTATIONS = {
+	readOnlyHint: false,
+	destructiveHint: true,
+	idempotentHint: false,
+	openWorldHint: false,
+};
+
+// ---- Authenticated caller context (re-exported from tenant module) ----
+
+export type { TenantContext };
+
+// ---- Zod schemas ----
+
+const CheckDatabaseInput = z.object({}).strict();
+
+const CheckDatabaseOutput = z.object({
+	connected: z.boolean(),
+	database: z.string(),
+	user: z.string(),
+	serverVersion: z.string(),
+});
+
+const ListCompanyMembersInput = z.object({}).strict();
+
+const ListCompanyMembersOutput = z.object({
+	organizationId: z.string(),
+	members: z.array(
+		z.object({
+			userId: z.string(),
+			name: z.string(),
+			email: z.string(),
+			role: z.string(),
+		}),
+	),
+	count: z.number().int(),
+});
+
+const ListMyCompaniesOutput = z.object({
+	companies: z.array(
+		z.object({
+			organizationId: z.string(),
+			name: z.string(),
+			slug: z.string(),
+			role: z.string(),
+			isActive: z.boolean(),
+		}),
+	),
+	note: z.string(),
+});
+
+const GetCompanySettingsOutput = z.object({
+	organizationId: z.string(),
+	settings: CompanySettingsSchema,
+	source: z.enum(["cache", "database"]),
+});
+
+const UpdateCompanySettingsOutput = z.object({
+	organizationId: z.string(),
+	settings: CompanySettingsSchema,
+	cacheCleared: z.boolean(),
+});
+
+const InviteMemberOutput = z.object({
+	organizationId: z.string(),
+	invitationId: z.string(),
+	email: z.string(),
+	role: z.enum(["member", "admin"]),
+	expiresAt: z.string(),
+	acceptUrl: z.string(),
+	note: z.string(),
+});
+
+const RemoveMemberOutput = z.object({
+	organizationId: z.string(),
+	removedEmail: z.string(),
+	previousRole: z.string(),
+});
+
+const DescribeSchemaOutput = z.object({
+	organizationId: z.string(),
+	tables: z.array(
+		z.object({
+			schema: z.string(),
+			table: z.string(),
+			columns: z.array(
+				z.object({
+					name: z.string(),
+					dataType: z.string(),
+					nullable: z.boolean(),
+				}),
+			),
+			primaryKey: z.array(z.string()),
+			foreignKeys: z.array(
+				z.object({
+					columns: z.array(z.string()),
+					referencesTable: z.string(),
+					referencesColumns: z.array(z.string()),
+				}),
+			),
+		}),
+	),
+	companyRowCounts: z.record(z.string(), z.number().int()),
+});
+
+const AnswerBusinessQuestionOutput = z.object({
+	organizationId: z.string(),
+	question: z.string(),
+	description: z.string(),
+	rowCount: z.number().int(),
+	rows: z.array(z.record(z.string(), z.unknown())),
+});
+
+const CompareDesignsOutput = z.object({
+	organizationId: z.string(),
+	question: z.string(),
+	flatResults: z.array(z.record(z.string(), z.unknown())),
+	normalizedResults: z.array(z.record(z.string(), z.unknown())),
+	anomalies: z.array(z.string()),
+});
+
+const ListOrdersOutput = z.object({
+	organizationId: z.string(),
+	items: z.array(
+		z.object({
+			order_id: z.string(),
+			order_date: z.string(),
+			status: OrderStatusEnum,
+			customer_id: z.string(),
+			customer_name: z.string(),
+			item_count: z.number().int(),
+			order_total: z.string(),
+		}),
+	),
+	pageInfo: z.object({
+		limit: z.number().int(),
+		hasMore: z.boolean(),
+		nextCursor: z.string().nullable(),
+	}),
+	summary: z.object({
+		returnedCount: z.number().int(),
+		pageTotalRevenue: z.string(),
+	}),
+});
+
+const GetSalesSummaryOutput = z.object({
+	organizationId: z.string(),
+	groupBy: SummaryGroupByEnum,
+	description: z.string(),
+	dateFrom: z.string().nullable(),
+	dateTo: z.string().nullable(),
+	rowCount: z.number().int(),
+	totalRevenueShown: z.string(),
+	rows: z.array(z.record(z.string(), z.unknown())),
+});
+
+const CreateOrderOutput = z.object({
+	organizationId: z.string(),
+	order_id: z.string(),
+	customer_id: z.string(),
+	customer_name: z.string(),
+	order_date: z.string(),
+	status: CreateOrderStatusEnum,
+	item_count: z.number().int(),
+	order_total: z.string(),
+	items: z.array(
+		z.object({
+			product_id: z.string(),
+			sku: z.string(),
+			product_name: z.string(),
+			quantity: z.number().int(),
+			unit_price: z.string(),
+			line_total: z.string(),
+			notes: z.string().nullable(),
+		}),
+	),
+});
+
+// ---- Helpers ----
+
+function errorResult(text: string): CallToolResult {
+	return { isError: true, content: [{ type: "text", text }] };
+}
+
+/**
+ * Extract only safe diagnostic metadata (error name and SQLSTATE/error code).
+ * Never logs message bodies, row data, query parameters, SQL text, or URLs.
+ */
+function safeErrorSummary(error: unknown): { name: string; code?: string } {
+	if (error && typeof error === "object") {
+		const name = "name" in error && typeof error.name === "string" ? error.name : "UnknownError";
+		const code =
+			"code" in error && typeof error.code === "string" && /^[A-Z0-9_]{1,32}$/i.test(error.code)
+				? error.code
+				: undefined;
+		return code ? { name, code } : { name };
+	}
+	return { name: typeof error };
+}
+
+// ---- MCP server factory (one fresh instance per verified request) ----
+
+export function createMcpServer(
+	ctx: TenantContext,
+	baseURL: string = configuredBaseURL,
+): McpServer {
+	const { orgId } = ctx;
+	const server = new McpServer({
+		name: SERVER_NAME,
+		version: SERVER_VERSION,
+	});
+
+	// Read-only tool: check_database
+	// Verifies Neon Postgres connectivity using pg. Sales schema tools
+	// (describe_schema, answer_business_question, compare_designs) follow next.
+	server.registerTool(
+		"check_database",
+		{
+			title: "Check database connection",
+			description:
+				"Verify that the server can connect to the Neon Postgres business database using a fixed read-only query. Use to confirm connectivity before querying sales data.",
+			inputSchema: CheckDatabaseInput,
+			outputSchema: CheckDatabaseOutput,
+			annotations: READ_ONLY_ANNOTATIONS,
+		},
+		async () => {
+			try {
+				const status = await checkTenantDatabase(ctx, env);
+				return {
+					content: [
+						{
+							type: "text",
+							text: `Connected to Postgres database "${status.database}" as "${status.user}" (server version ${status.serverVersion}).`,
+						},
+					],
+					structuredContent: {
+						connected: true,
+						...status,
+					},
+				};
+			} catch (error) {
+				if (error instanceof TenantDatabaseConfigError) {
+					return errorResult("Tenant database is not configured yet.");
+				}
+				console.error("check_database: Postgres connection failed", safeErrorSummary(error));
+				return errorResult("Could not connect to Neon Postgres. Check database configuration.");
+			}
+		},
+	);
+
+	// Read-only tool: describe_schema
+	server.registerTool(
+		"describe_schema",
+		{
+			title: "Describe sales database schema",
+			description:
+				"Return the tables, columns, primary keys, and foreign keys of the normalized 3NF sales database (plus row counts for the signed-in company). Note: staging.flat_sales is restricted to owner/migration scripts under least-privilege RLS.",
+			inputSchema: DescribeSchemaInput,
+			outputSchema: DescribeSchemaOutput,
+			annotations: READ_ONLY_ANNOTATIONS,
+		},
+		async ({ include_staging }) => {
+			try {
+				// staging.* is intentionally revoked from the least-privilege connector role.
+				const schema = await withTenantDb(ctx, env, (client) =>
+					describeSalesSchema(client, orgId, false),
+				);
+				const summaryLines = schema.tables.map((t) => {
+					const pk = t.primaryKey.length > 0 ? `PK(${t.primaryKey.join(", ")})` : "no PK";
+					const fks = t.foreignKeys.map(
+						(fk) =>
+							`FK(${fk.columns.join(", ")}) -> ${fk.referencesTable}(${fk.referencesColumns.join(", ")})`,
+					);
+					const cols = t.columns.map((c) => `${c.name}:${c.dataType}`).join(", ");
+					return `- ${t.schema}.${t.table} [${pk}${fks.length ? `; ${fks.join("; ")}` : ""}]: ${cols}`;
+				});
+				const countsLine = Object.entries(schema.companyRowCounts)
+					.map(([tbl, cnt]) => `${tbl}=${cnt}`)
+					.join(", ");
+				const stagingNote = include_staging
+					? "\n\nNote: staging.flat_sales is omitted because the least-privilege connector role has no access to the un-scoped staging schema."
+					: "";
+				return {
+					content: [
+						{
+							type: "text",
+							text: `Sales schema (${schema.tables.length} tables):\n${summaryLines.join("\n")}\n\nRow counts for your company (${orgId}): ${countsLine}.${stagingNote}`,
+						},
+					],
+					structuredContent: {
+						organizationId: orgId,
+						...schema,
+					},
+				};
+			} catch (error) {
+				if (error instanceof TenantDatabaseConfigError) {
+					return errorResult("Tenant database is not configured yet.");
+				}
+				console.error("describe_schema: query failed", safeErrorSummary(error));
+				return errorResult("Could not read the sales schema from Neon Postgres.");
+			}
+		},
+	);
+
+	// Read-only tool: answer_business_question
+	server.registerTool(
+		"answer_business_question",
+		{
+			title: "Answer a sales business question",
+			description: `Run one of ten fixed, reviewed, parameterized SQL queries scoped to the signed-in company (${BUSINESS_QUESTIONS.join(", ")}). Use when the user asks about monthly revenue, top products, best customers, category or city totals, order statuses, repeat buyers, average order value, catalog price-change impact, or single-order customers. Never accepts raw SQL.`,
+			inputSchema: AnswerBusinessQuestionInput,
+			outputSchema: AnswerBusinessQuestionOutput,
+			annotations: READ_ONLY_ANNOTATIONS,
+		},
+		async ({ question, limit }) => {
+			try {
+				const result = await withTenantDb(ctx, env, (client) =>
+					runBusinessQuestion(client, orgId, question, limit),
+				);
+				const preview =
+					result.rows.length === 0
+						? "No rows found for your company. If you haven't copied the sample data into your company yet, run `npm run seed:company -- <YOUR_ORG_ID>`."
+						: result.rows.map((row) => `- ${JSON.stringify(row)}`).join("\n");
+				return {
+					content: [
+						{
+							type: "text",
+							text: `${result.question} — ${result.description}\nReturned ${result.rowCount} row(s):\n${preview}`,
+						},
+					],
+					structuredContent: {
+						organizationId: orgId,
+						...result,
+					},
+				};
+			} catch (error) {
+				if (error instanceof TenantDatabaseConfigError) {
+					return errorResult("Tenant database is not configured yet.");
+				}
+				console.error("answer_business_question: query failed", safeErrorSummary(error));
+				return errorResult("Could not run that business question against Neon Postgres.");
+			}
+		},
+	);
+
+	// Read-only tool: compare_designs
+	// Under least-privilege RLS, the Worker's connector role (`stockroom_app`) cannot
+	// read the un-scoped `staging.flat_sales` table (book lesson 19.10).
+	server.registerTool(
+		"compare_designs",
+		{
+			title: "Compare flat spreadsheet vs 3NF design",
+			description:
+				"Explains why staging.flat_sales is restricted to owner/migration scripts in Step 07 while least-privilege row-level security is active.",
+			inputSchema: CompareDesignsInput,
+			outputSchema: CompareDesignsOutput,
+			annotations: READ_ONLY_ANNOTATIONS,
+		},
+		async ({ question }) => {
+			return {
+				content: [
+					{
+						type: "text",
+						text: `Comparison "${question}" is unavailable at runtime: the least-privilege connector role (stockroom_app) has no access to the un-scoped staging.flat_sales table (lesson 19.10). Run \`node scripts/show-anomalies.ts\` locally with the owner role instead.`,
+					},
+				],
+				structuredContent: {
+					organizationId: orgId,
+					question,
+					flatResults: [],
+					normalizedResults: [],
+					anomalies: [
+						"staging.flat_sales has no org_id and is intentionally revoked from stockroom_app under least-privilege RLS.",
+					],
+				},
+			};
+		},
+	);
+
+	// Read-only tool: list_orders (filtered + cursor-paginated, compact rows)
+	server.registerTool(
+		"list_orders",
+		{
+			title: "List company orders (paginated)",
+			description:
+				"List orders for the signed-in company with optional date_from/date_to, customer_id, product_id, and status filters, using keyset cursor pagination (newest first). Returns compact order summaries and pageInfo.nextCursor to fetch the next page.",
+			inputSchema: ListOrdersInput,
+			outputSchema: ListOrdersOutput,
+			annotations: READ_ONLY_ANNOTATIONS,
+		},
+		async (input) => {
+			try {
+				const result = await withTenantDb(ctx, env, (client) => listOrders(client, orgId, input));
+				const lines =
+					result.items.length === 0
+						? ["No matching orders found for your company."]
+						: result.items.map(
+								(o) =>
+									`- ${o.order_id} (${o.order_date}, ${o.status}) — ${o.customer_name} [${o.customer_id}]: ${o.item_count} unit(s), $${o.order_total}`,
+							);
+				const footer = result.pageInfo.hasMore
+					? `\nMore orders available. Pass cursor="${result.pageInfo.nextCursor}" for the next page.`
+					: "\nEnd of results.";
+				return {
+					content: [
+						{
+							type: "text",
+							text: `Orders returned: ${result.summary.returnedCount} (page total: $${result.summary.pageTotalRevenue})\n${lines.join("\n")}${footer}`,
+						},
+					],
+					structuredContent: {
+						organizationId: orgId,
+						...result,
+					},
+				};
+			} catch (error) {
+				if (error instanceof InvalidCursorError) {
+					return errorResult(error.message);
+				}
+				if (error instanceof TenantDatabaseConfigError) {
+					return errorResult("Tenant database is not configured yet.");
+				}
+				console.error("list_orders: query failed", safeErrorSummary(error));
+				return errorResult("Could not list orders from Neon Postgres.");
+			}
+		},
+	);
+
+	// Read-only tool: get_sales_summary (reuses answer_business_question queries)
+	server.registerTool(
+		"get_sales_summary",
+		{
+			title: "Get sales summary",
+			description:
+				"Summarize sales revenue for the signed-in company grouped by month, product, or customer, with optional date_from/date_to filters and a row limit (1 to 25). Reuses the reviewed queries behind answer_business_question to stay compact for the model's context.",
+			inputSchema: GetSalesSummaryInput,
+			outputSchema: GetSalesSummaryOutput,
+			annotations: READ_ONLY_ANNOTATIONS,
+		},
+		async (input) => {
+			try {
+				const result = await withTenantDb(ctx, env, (client) =>
+					getSalesSummary(client, orgId, input),
+				);
+				const rangeLabel =
+					result.dateFrom || result.dateTo
+						? ` (${result.dateFrom ?? "start"} to ${result.dateTo ?? "latest"})`
+						: "";
+				const preview =
+					result.rows.length === 0
+						? "No matching sales rows found for your company."
+						: result.rows.map((row) => `- ${JSON.stringify(row)}`).join("\n");
+				return {
+					content: [
+						{
+							type: "text",
+							text: `Sales summary by ${result.groupBy}${rangeLabel} — ${result.description}\nShowing ${result.rowCount} row(s), revenue in shown rows: $${result.totalRevenueShown}\n${preview}`,
+						},
+					],
+					structuredContent: {
+						organizationId: orgId,
+						...result,
+					},
+				};
+			} catch (error) {
+				if (error instanceof TenantDatabaseConfigError) {
+					return errorResult("Tenant database is not configured yet.");
+				}
+				console.error("get_sales_summary: query failed", safeErrorSummary(error));
+				return errorResult("Could not load sales summary from Neon Postgres.");
+			}
+		},
+	);
+
+	// Write tool: create_order (strictly validated, single atomic tenant transaction)
+	server.registerTool(
+		"create_order",
+		{
+			title: "Create a sales order",
+			description:
+				"Create a new order and all its line items for the signed-in company in one atomic transaction. Always copies each product's current catalog_price into order_items.unit_price (caller-supplied prices are rejected). Returns the created order ID, line items, and computed total.",
+			inputSchema: CreateOrderInput,
+			outputSchema: CreateOrderOutput,
+			annotations: CREATE_ORDER_ANNOTATIONS,
+		},
+		async (input) => {
+			try {
+				const created = await withTenantDb(ctx, env, (client) =>
+					createOrder(client, orgId, input, { manageTransaction: false }),
+				);
+				const lines = created.items.map(
+					(item) =>
+						`- ${item.sku} (${item.product_name}) × ${item.quantity} @ $${item.unit_price} = $${item.line_total}`,
+				);
+				return {
+					content: [
+						{
+							type: "text",
+							text: `Created order ${created.order_id} for ${created.customer_name} [${created.customer_id}] on ${created.order_date} (${created.status}).\n${lines.join("\n")}\nTotal: $${created.order_total} (${created.item_count} unit(s)).`,
+						},
+					],
+					structuredContent: {
+						organizationId: orgId,
+						...created,
+					},
+				};
+			} catch (error) {
+				if (error instanceof OrderValidationError) {
+					return errorResult(error.message);
+				}
+				if (error instanceof TenantDatabaseConfigError) {
+					return errorResult("Tenant database is not configured yet.");
+				}
+				console.error("create_order: transaction failed", safeErrorSummary(error));
+				return errorResult(
+					"Could not create the order — the transaction was rolled back and no rows were saved. Verify the inputs and try again.",
+				);
+			}
+		},
+	);
+
+	// Admin-only tool: list_company_members (auth data stays in D1)
+	server.registerTool(
+		"list_company_members",
+		{
+			title: "List company members",
+			description: "List all members of the active company (tenant). Restricted to company admins.",
+			inputSchema: ListCompanyMembersInput,
+			outputSchema: ListCompanyMembersOutput,
+			annotations: READ_ONLY_ANNOTATIONS,
+		},
+		async () => {
+			const denied = requireAdminRole(ctx);
+			if (denied) {
+				return errorResult(denied);
+			}
+
+			try {
+				const result = await env.AUTH_DB.prepare(
+					`SELECT m."userId", u."name", u."email", m."role"
+					 FROM "member" m
+					 INNER JOIN "user" u ON u."id" = m."userId"
+					 WHERE m."organizationId" = ?
+					 ORDER BY m."createdAt" ASC`,
+				)
+					.bind(orgId)
+					.all<{ userId: string; name: string; email: string; role: string }>();
+
+				const members = result.results;
+				const text =
+					members.length === 0
+						? "No members found for this company."
+						: `Company members (${members.length}):\n${members
+								.map((m) => `- ${m.name} (${m.email}) — role: ${m.role}`)
+								.join("\n")}`;
+
+				return {
+					content: [{ type: "text", text }],
+					structuredContent: {
+						organizationId: orgId,
+						members,
+						count: members.length,
+					},
+				};
+			} catch (error) {
+				console.error("list_company_members: D1 query failed", safeErrorSummary(error));
+				return errorResult("Could not load company members. Try again in a moment.");
+			}
+		},
+	);
+
+	// Read-only tool: list_my_companies (tells user to reconnect; never switches token company)
+	server.registerTool(
+		"list_my_companies",
+		{
+			title: "List my companies",
+			description:
+				"List all companies (tenants) the signed-in user belongs to, marking which one the current connection speaks for. To work in another company, reconnect and choose it during sign-in; no tool switches companies.",
+			inputSchema: ListMyCompaniesInput,
+			outputSchema: ListMyCompaniesOutput,
+			annotations: READ_ONLY_ANNOTATIONS,
+		},
+		async () => {
+			try {
+				const result = await listMyCompanies(env.AUTH_DB, ctx);
+				const lines = result.companies.map(
+					(c) =>
+						`- ${c.name} [${c.organizationId}] — role: ${c.role}${c.isActive ? " (active)" : ""}`,
+				);
+				return {
+					content: [
+						{
+							type: "text",
+							text: `Your companies (${result.companies.length}):\n${lines.join("\n")}\n\n${result.note}`,
+						},
+					],
+					structuredContent: result,
+				};
+			} catch (error) {
+				console.error("list_my_companies: D1 query failed", safeErrorSummary(error));
+				return errorResult("Could not list your companies. Try again in a moment.");
+			}
+		},
+	);
+
+	// Read-only tool: get_company_settings (Neon RLS + KV cache under tenantKey(ctx, "settings"))
+	server.registerTool(
+		"get_company_settings",
+		{
+			title: "Get company settings",
+			description:
+				"Return the active company's currency, fiscal year start month, and sales threshold. Reads from Workers KV cache under a tenant-scoped key, falling back to Neon Postgres.",
+			inputSchema: GetCompanySettingsInput,
+			outputSchema: GetCompanySettingsOutput,
+			annotations: READ_ONLY_ANNOTATIONS,
+		},
+		async () => {
+			try {
+				const result = await getCompanySettings(ctx, env, env.SETTINGS_KV);
+				return {
+					content: [
+						{
+							type: "text",
+							text: `Company settings (${result.source}): currency=${result.settings.currency}, fiscal_year_start_month=${result.settings.fiscal_year_start_month}, sales_threshold=${result.settings.sales_threshold}.`,
+						},
+					],
+					structuredContent: {
+						organizationId: orgId,
+						settings: result.settings,
+						source: result.source,
+					},
+				};
+			} catch (error) {
+				if (error instanceof TenantDatabaseConfigError) {
+					return errorResult("Tenant database is not configured yet.");
+				}
+				console.error("get_company_settings: failed", safeErrorSummary(error));
+				return errorResult("Could not load company settings.");
+			}
+		},
+	);
+
+	// Admin-only write tool: update_company_settings (upserts Neon + clears KV cache)
+	server.registerTool(
+		"update_company_settings",
+		{
+			title: "Update company settings",
+			description:
+				"Admin-only. Update the active company's currency (ISO 4217), fiscal_year_start_month (1–12), or sales_threshold, then clear the company's KV cache entry.",
+			inputSchema: UpdateCompanySettingsInput,
+			outputSchema: UpdateCompanySettingsOutput,
+			annotations: UPDATE_SETTINGS_ANNOTATIONS,
+		},
+		async (input) => {
+			try {
+				const result = await updateCompanySettings(ctx, env, env.SETTINGS_KV, input);
+				return {
+					content: [
+						{
+							type: "text",
+							text: `Updated company settings: currency=${result.settings.currency}, fiscal_year_start_month=${result.settings.fiscal_year_start_month}, sales_threshold=${result.settings.sales_threshold}. Cache cleared: ${result.cacheCleared}.`,
+						},
+					],
+					structuredContent: {
+						organizationId: orgId,
+						settings: result.settings,
+						cacheCleared: result.cacheCleared,
+					},
+				};
+			} catch (error) {
+				if (error instanceof CompanyToolError) {
+					return errorResult(error.message);
+				}
+				if (error instanceof TenantDatabaseConfigError) {
+					return errorResult("Tenant database is not configured yet.");
+				}
+				console.error("update_company_settings: failed", safeErrorSummary(error));
+				return errorResult("Could not update company settings.");
+			}
+		},
+	);
+
+	// Admin-only write tool: invite_member (Better Auth adapter; no email sent)
+	server.registerTool(
+		"invite_member",
+		{
+			title: "Invite a company member",
+			description:
+				"Admin-only. Create a pending invitation for the active company via Better Auth's database adapter. No email is sent — share the returned acceptUrl with the invitee, who must sign in with a matching verified email.",
+			inputSchema: InviteMemberInput,
+			outputSchema: InviteMemberOutput,
+			annotations: CREATE_ORDER_ANNOTATIONS,
+		},
+		async (input) => {
+			try {
+				const auth = createAuth(env, baseURL);
+				const result = await inviteMember(auth, env.AUTH_DB, ctx, baseURL, input);
+				return {
+					content: [
+						{
+							type: "text",
+							text: `Created invitation ${result.invitationId} for ${result.email} (${result.role}).\nAccept URL: ${result.acceptUrl}\nExpires: ${result.expiresAt}\n\n${result.note}`,
+						},
+					],
+					structuredContent: {
+						organizationId: orgId,
+						...result,
+					},
+				};
+			} catch (error) {
+				if (error instanceof CompanyToolError) {
+					return errorResult(error.message);
+				}
+				console.error("invite_member: failed", safeErrorSummary(error));
+				return errorResult("Could not create invitation.");
+			}
+		},
+	);
+
+	// Admin-only destructive tool: remove_member (Better Auth adapter; instant revocation)
+	server.registerTool(
+		"remove_member",
+		{
+			title: "Remove a company member",
+			description:
+				"Admin-only. Remove a member from the active company via Better Auth's database adapter. Because membership is re-checked on every request, the removed user loses access on their very next call.",
+			inputSchema: RemoveMemberInput,
+			outputSchema: RemoveMemberOutput,
+			annotations: DESTRUCTIVE_MEMBER_ANNOTATIONS,
+		},
+		async (input) => {
+			try {
+				const auth = createAuth(env, baseURL);
+				const result = await removeMember(auth, env.AUTH_DB, ctx, input);
+				return {
+					content: [
+						{
+							type: "text",
+							text: `Removed ${result.removedEmail} (previous role: ${result.previousRole}) from your company. Their access is revoked on the next call.`,
+						},
+					],
+					structuredContent: {
+						organizationId: orgId,
+						...result,
+					},
+				};
+			} catch (error) {
+				if (error instanceof CompanyToolError) {
+					return errorResult(error.message);
+				}
+				console.error("remove_member: failed", safeErrorSummary(error));
+				return errorResult("Could not remove member.");
+			}
+		},
+	);
+
+	return server;
+}
+
+// ---- Module-level stateless MCP handler ----
+
+const configuredBaseURL = resolveBaseUrl(env);
+const configuredHostname = new URL(configuredBaseURL).hostname;
+
+const ALLOWED_ORIGIN_HOSTNAMES = Array.from(
+	new Set([
+		configuredHostname,
+		"localhost",
+		"127.0.0.1",
+		"claude.ai",
+		"www.claude.ai",
+		"chatgpt.com",
+		"chat.openai.com",
+	]),
+);
+
+const mcpHandler = createMcpHandler(
+	({ authInfo }) => {
+		const ctx = getTenantContextFromAuthInfo(authInfo);
+		const origin = authInfo?.resource
+			? new URL(authInfo.resource.toString()).origin
+			: configuredBaseURL;
+		return createMcpServer(ctx, origin);
+	},
+	{
+		route: "/mcp",
+		allowedOriginHostnames: ALLOWED_ORIGIN_HOSTNAMES,
+		corsOptions: {
+			origin: "*",
+			headers:
+				"Content-Type, Accept, Authorization, DPoP, mcp-session-id, MCP-Protocol-Version, Mcp-Method, Mcp-Name",
+			methods: "GET, POST, DELETE, OPTIONS",
+			exposeHeaders: "mcp-session-id, WWW-Authenticate",
+			maxAge: 86400,
+		},
+	},
+);
+
+const moduleAuth = createAuth(env);
+
+function buildProtectedMcpHandler(auth: ReturnType<typeof createAuth>, baseURL: string) {
+	return requireMcpAuth(
+		auth,
+		async (request, claims) => {
+			// Resolve { orgId, userId, role, tier } once per request from the verified
+			// token + live D1 membership/organization lookup. Never trusts role/tier in JWT.
+			const resolved = await resolveTenantContext(env.AUTH_DB, claims);
+			if (!resolved.ok) {
+				return Response.json(
+					{
+						jsonrpc: "2.0",
+						error: {
+							code: -32000,
+							message: resolved.message,
+						},
+						id: null,
+					},
+					{ status: resolved.status },
+				);
+			}
+
+			const { ctx } = resolved;
+			const authInfo: AuthInfo = {
+				token: request.headers.get("Authorization")?.replace(/^(?:Bearer|DPoP)\s+/i, "") ?? "",
+				clientId: ctx.clientId,
+				scopes: typeof claims.scope === "string" ? claims.scope.split(" ").filter(Boolean) : [],
+				expiresAt: typeof claims.exp === "number" ? claims.exp : undefined,
+				resource: new URL(`${baseURL}/mcp`),
+				extra: { ...ctx },
+			};
+
+			return mcpHandler.fetch(request, { authInfo });
+		},
+		{
+			resource: `${baseURL}/mcp`,
+			issuer: `${baseURL}/api/auth`,
+		},
+	);
+}
+
+const moduleProtectedMcpHandler = buildProtectedMcpHandler(moduleAuth, configuredBaseURL);
+
+/**
+ * Reuse module-level auth when BETTER_AUTH_URL already matches the request origin.
+ * If BETTER_AUTH_URL is missing or accidentally left at localhost on a deployed
+ * Worker, build an origin-scoped auth instance so discovery never leaks localhost.
+ */
+function getRuntimeHandlers(requestUrl: URL) {
+	const baseURL = resolveBaseUrl(env, requestUrl.origin);
+	if (baseURL === configuredBaseURL) {
+		return {
+			baseURL: configuredBaseURL,
+			auth: moduleAuth,
+			protectedMcpHandler: moduleProtectedMcpHandler,
+		};
+	}
+	const auth = createAuth(env, baseURL);
+	return {
+		baseURL,
+		auth,
+		protectedMcpHandler: buildProtectedMcpHandler(auth, baseURL),
+	};
+}
+
+function applyCorsHeaders(response: Response): Response {
+	const headers = new Headers(response.headers);
+	if (!headers.has("Access-Control-Allow-Origin")) {
+		headers.set("Access-Control-Allow-Origin", "*");
+	}
+	headers.set("Access-Control-Allow-Methods", "GET, HEAD, POST, DELETE, OPTIONS");
+	headers.set(
+		"Access-Control-Allow-Headers",
+		"Content-Type, Accept, Authorization, DPoP, mcp-session-id, MCP-Protocol-Version, Mcp-Method, Mcp-Name",
+	);
+	headers.set("Access-Control-Expose-Headers", "mcp-session-id, WWW-Authenticate");
+	return new Response(response.body, {
+		status: response.status,
+		statusText: response.statusText,
+		headers,
+	});
+}
+
+function handlePreflight(): Response {
+	return new Response(null, {
+		status: 204,
+		headers: {
+			"Access-Control-Allow-Origin": "*",
+			"Access-Control-Allow-Methods": "GET, HEAD, POST, DELETE, OPTIONS",
+			"Access-Control-Allow-Headers":
+				"Content-Type, Accept, Authorization, DPoP, mcp-session-id, MCP-Protocol-Version, Mcp-Method, Mcp-Name",
+			"Access-Control-Expose-Headers": "mcp-session-id, WWW-Authenticate",
+			"Access-Control-Max-Age": "86400",
+		},
+	});
+}
+
+// Re-export for optional reuse in tests
+export { createMcpProtectedRequestHandler };
+
+/**
+ * Rewrite root well-known OAuth AS / OIDC discovery paths to Better Auth's
+ * `/api/auth`-scoped discovery paths so both RFC 8414 root and path-aware
+ * clients (Claude, ChatGPT, MCP Inspector) succeed.
+ */
+async function handleWellKnownAlias(
+	auth: ReturnType<typeof createAuth>,
+	request: Request,
+	targetPathname: string,
+): Promise<Response> {
+	const rewrittenUrl = new URL(request.url);
+	rewrittenUrl.pathname = targetPathname;
+	const rewrittenRequest = new Request(rewrittenUrl.toString(), {
+		method: request.method,
+		headers: request.headers,
+	});
+	const response = await auth.handler(rewrittenRequest);
+	return applyCorsHeaders(response);
+}
+
+// ---- Main Worker fetch handler ----
+
+export default {
+	async fetch(request) {
+		const url = new URL(request.url);
+		const { pathname } = url;
+
+		if (request.method === "OPTIONS") {
+			return handlePreflight();
+		}
+
+		const { baseURL, auth, protectedMcpHandler } = getRuntimeHandlers(url);
+
+		// Friendly status document on the root URL
+		if (pathname === "/") {
+			return applyCorsHeaders(
+				Response.json({
+					name: SERVER_NAME,
+					version: SERVER_VERSION,
+					status: "ok",
+					mcp_endpoint: `${baseURL}/mcp`,
+					protected_resource_metadata: `${baseURL}/.well-known/oauth-protected-resource/mcp`,
+					authorization_server_metadata: `${baseURL}/.well-known/oauth-authorization-server/api/auth`,
+				}),
+			);
+		}
+
+		// RFC 9728 Protected Resource Metadata
+		if (
+			pathname === "/.well-known/oauth-protected-resource" ||
+			pathname === "/.well-known/oauth-protected-resource/mcp"
+		) {
+			return applyCorsHeaders(await auth.handler(request));
+		}
+
+		// RFC 8414 Authorization Server Metadata & OIDC Discovery (path-aware + root aliases)
+		if (
+			pathname === "/.well-known/oauth-authorization-server/api/auth" ||
+			pathname === "/api/auth/.well-known/oauth-authorization-server" ||
+			pathname === "/api/auth/.well-known/openid-configuration"
+		) {
+			return applyCorsHeaders(await auth.handler(request));
+		}
+
+		if (pathname === "/.well-known/oauth-authorization-server") {
+			return handleWellKnownAlias(
+				auth,
+				request,
+				"/.well-known/oauth-authorization-server/api/auth",
+			);
+		}
+
+		if (pathname === "/.well-known/openid-configuration") {
+			return handleWellKnownAlias(auth, request, "/api/auth/.well-known/openid-configuration");
+		}
+
+		// All Better Auth endpoints (authorize, token, register, jwks, sign-in, sign-up, consent, org)
+		if (pathname.startsWith("/api/auth/")) {
+			return applyCorsHeaders(await auth.handler(request));
+		}
+
+		// User-facing HTML pages for OAuth login and consent
+		if (pathname === "/sign-in") {
+			return renderSignInPage(request);
+		}
+
+		if (pathname === "/consent") {
+			return renderConsentPage(request);
+		}
+
+		if (pathname === "/accept-invitation") {
+			return renderAcceptInvitationPage(request);
+		}
+
+		// Signed-in invitation acceptance endpoint (requires verified matching email)
+		if (pathname === "/api/invitations/accept" && request.method === "POST") {
+			try {
+				const body = (await request.json()) as { id?: unknown };
+				const id = typeof body?.id === "string" ? body.id : "";
+				const result = await acceptInvitationForSession(auth, env.AUTH_DB, request.headers, id);
+				return applyCorsHeaders(Response.json(result, { status: 200 }));
+			} catch (error) {
+				if (error instanceof CompanyToolError) {
+					return applyCorsHeaders(
+						Response.json({ error: error.message }, { status: error.status }),
+					);
+				}
+				console.error("accept_invitation: failed", safeErrorSummary(error));
+				return applyCorsHeaders(
+					Response.json({ error: "Could not accept invitation." }, { status: 500 }),
+				);
+			}
+		}
+
+		// Protected MCP endpoint (requires valid audience-bound OAuth access token)
+		if (pathname === "/mcp") {
+			const response = await protectedMcpHandler(request);
+			return applyCorsHeaders(response);
+		}
+
+		return applyCorsHeaders(Response.json({ error: "Not Found" }, { status: 404 }));
+	},
+} satisfies ExportedHandler;
