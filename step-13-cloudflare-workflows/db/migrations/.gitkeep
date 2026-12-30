@@ -1,0 +1,1 @@
+# Keep db/migrations/ in git before 001_staging_flat_sales.sql is added.
